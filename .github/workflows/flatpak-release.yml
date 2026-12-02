@@ -1,0 +1,70 @@
+name: Build and publish the v0.4.0 Flatpak
+on:
+  push:
+    branches: [flatpak-v0.4.0]
+    paths: [.github/workflows/flatpak-release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'nicholas-sbx/ytm-rs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      APP_ID: io.github.grapedjuice.ytm-rs
+      BUNDLE: ytm-rs-0.4.0-x86_64.flatpak
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Persson-dev/ytm-rs-flatpak
+          ref: ba7aceb9a21798b1fb5358328654ee3d4081ef74
+          submodules: recursive
+          persist-credentials: false
+      - name: Install build tools and enable Flathub for this runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Build the locked stable source
+        run: |
+          manifest="$APP_ID.yaml"
+          sed -i -e 's/d48cc2648e773a9f28867a930f0d952075839a65/a214aa5fb4d359d2c0f661bd55f70be728dd929c/g' \
+                 -e 's/cargo build --release$/cargo build --release --locked/' "$manifest"
+          grep -q 'commit: a214aa5fb4d359d2c0f661bd55f70be728dd929c' "$manifest"
+          flatpak-builder --user --install-deps-from=flathub --repo=repo build "$manifest"
+          flatpak build-bundle repo "$BUNDLE" "$APP_ID" --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Install and inspect the bundle
+        run: |
+          flatpak install --user -y "./$BUNDLE"
+          flatpak info --user "$APP_ID"
+          flatpak run --command=sh "$APP_ID" -ec 'test -x /app/bin/ytm-rs && ldd /app/bin/ytm-rs > /tmp/libraries && ! grep "not found" /tmp/libraries'
+          sha256sum "$BUNDLE" > "$BUNDLE.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: |
+            *.flatpak
+            *.flatpak.sha256
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: flatpak
+      - name: Publish verified bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c *.sha256
+          gh release create flatpak-0.4.0 --target "$GITHUB_SHA" \
+            --title 'ytm-rs v0.4.0 Flatpak (x86_64)' \
+            --notes 'Unofficial Flatpak built from upstream v0.4.0 using the Persson-dev packaging manifest. Download the bundle and run `flatpak install --user ./ytm-rs-0.4.0-x86_64.flatpak`.' \
+            *.flatpak *.sha256
