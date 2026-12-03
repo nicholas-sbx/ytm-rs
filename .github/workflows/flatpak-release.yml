@@ -1,4 +1,4 @@
-name: Build and publish the v0.4.0 Flatpak
+name: Build and publish the v0.4.0 Wayland Flatpak
 on:
   push:
     branches: [flatpak-v0.4.0]
@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 120
     env:
       APP_ID: io.github.grapedjuice.ytm-rs
-      BUNDLE: ytm-rs-0.4.0-x86_64.flatpak
+      BUNDLE: ytm-rs-0.4.0-wayland-x86_64.flatpak
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,13 +33,24 @@ jobs:
           manifest="$APP_ID.yaml"
           sed -i -e 's/d48cc2648e773a9f28867a930f0d952075839a65/a214aa5fb4d359d2c0f661bd55f70be728dd929c/g' \
                  -e 's/cargo build --release$/cargo build --release --locked/' "$manifest"
+          sed -i -E '/^[[:space:]]*- --socket=(fallback-)?x11([[:space:]]|$)/d; /^[[:space:]]*- --talk-name=org\.freedesktop\.secrets([[:space:]]|$)/d' "$manifest"
           grep -q 'commit: a214aa5fb4d359d2c0f661bd55f70be728dd929c' "$manifest"
           flatpak-builder --user --install-deps-from=flathub --repo=repo build "$manifest"
           flatpak build-bundle repo "$BUNDLE" "$APP_ID" --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
       - name: Install and inspect the bundle
         run: |
-          flatpak install --user -y "./$BUNDLE"
-          flatpak info --user "$APP_ID"
+          flatpak install --user --noninteractive --bundle -y "./$BUNDLE"
+          flatpak info --user --show-permissions "$APP_ID" | tee permissions.ini
+          python3 - <<'PY'
+          import configparser
+          p = configparser.ConfigParser(interpolation=None)
+          with open("permissions.ini") as f:
+              p.read_file(f)
+          sockets = set(p["Context"]["sockets"].strip(";").split(";"))
+          assert {"wayland", "pulseaudio"} <= sockets, sockets
+          assert not {"x11", "fallback-x11", "session-bus"} & sockets, sockets
+          assert p.get("Session Bus Policy", "org.freedesktop.secrets", fallback="none") == "none"
+          PY
           flatpak run --command=sh "$APP_ID" -ec 'test -x /app/bin/ytm-rs && ldd /app/bin/ytm-rs > /tmp/libraries && ! grep "not found" /tmp/libraries'
           sha256sum "$BUNDLE" > "$BUNDLE.sha256"
       - uses: actions/upload-artifact@v4
@@ -65,6 +76,6 @@ jobs:
         run: |
           sha256sum -c *.sha256
           gh release create flatpak-0.4.0 --target "$GITHUB_SHA" \
-            --title 'ytm-rs v0.4.0 Flatpak (x86_64)' \
-            --notes 'Unofficial Flatpak built from upstream v0.4.0 using the Persson-dev packaging manifest. Download the bundle and run `flatpak install --user ./ytm-rs-0.4.0-x86_64.flatpak`.' \
+            --title 'ytm-rs v0.4.0 Wayland Flatpak (x86_64)' \
+            --notes 'Unofficial Wayland-only x86_64 Flatpak. Normal audio (including microphone-capable PulseAudio) is retained; direct desktop keyring and X11 access are not granted. Install with `flatpak install --user ./ytm-rs-0.4.0-wayland-x86_64.flatpak`. Built from [ytm-rs v0.4.0 source](https://github.com/grapedjuice/ytm-rs/tree/a214aa5fb4d359d2c0f661bd55f70be728dd929c) and [pinned Flatpak packaging](https://github.com/Persson-dev/ytm-rs-flatpak/tree/ba7aceb9a21798b1fb5358328654ee3d4081ef74), with the permission changes in this tag’s workflow.' \
             *.flatpak *.sha256
