@@ -35,6 +35,20 @@ jobs:
                  -e 's/cargo build --release$/cargo build --release --locked/' "$manifest"
           sed -i -E '/^[[:space:]]*- --socket=(fallback-)?x11([[:space:]]|$)/d; /^[[:space:]]*- --talk-name=org\.freedesktop\.secrets([[:space:]]|$)/d' "$manifest"
           grep -q 'commit: a214aa5fb4d359d2c0f661bd55f70be728dd929c' "$manifest"
+          # The SDK defaults CMake to lib64, but Flatpak finds app libraries and
+          # pkg-config metadata under /app/lib. Keep all Ayatana CMake modules there.
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = Path("shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json")
+          appindicator = json.loads(manifest.read_text())
+          modules = [appindicator, *(m for m in appindicator["modules"] if isinstance(m, dict))]
+          cmake = [m for m in modules if m["buildsystem"] == "cmake-ninja"]
+          assert {m["name"] for m in cmake} == {"ayatana-ido", "libayatana-indicator", "libayatana-appindicator"}
+          for module in cmake:
+              module.setdefault("config-opts", []).append("-DCMAKE_INSTALL_LIBDIR=lib")
+          manifest.write_text(json.dumps(appindicator, indent=2) + "\n")
+          PY
           flatpak-builder --user --install-deps-from=flathub --repo=repo build "$manifest"
           flatpak build-bundle repo "$BUNDLE" "$APP_ID" --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
       - name: Install and inspect the bundle
